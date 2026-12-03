@@ -51,6 +51,7 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
     private var lastAddLine: GlossLine?
     private var preservedRegenerateTags: [String]?
     private var hotKey: EventHotKeyRef?
+    private var snapHotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
 
     override init() {
@@ -76,6 +77,9 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         panel.onRegenerate = { [weak self] fields, instruction in
             self?.regenerate(fields: fields, instruction: instruction)
         }
+        panel.onVisibilityChanged = { [weak self] visible in
+            self?.setSnapHotKeyEnabled(visible)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -85,6 +89,7 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        setSnapHotKeyEnabled(false)
         if let hotKey {
             UnregisterEventHotKey(hotKey)
             self.hotKey = nil
@@ -431,16 +436,31 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         let userData = Unmanaged.passUnretained(self).toOpaque()
         let installStatus = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, userData in
+            { _, event, userData in
                 guard let userData else {
                     return noErr
                 }
+                var hotKeyID = EventHotKeyID()
+                let paramStatus = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                let id = paramStatus == noErr ? hotKeyID.id : 1
                 let pointer = userData
                 DispatchQueue.main.async {
-                    Unmanaged<LookupAgent>
+                    let agent = Unmanaged<LookupAgent>
                         .fromOpaque(pointer)
                         .takeUnretainedValue()
-                        .hotKeyPressed()
+                    if id == 2 {
+                        agent.snapPanelToTopRight()
+                    } else {
+                        agent.hotKeyPressed()
+                    }
                 }
                 return noErr
             },
@@ -474,6 +494,34 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
             return
         }
         hotKey = registeredHotKey
+    }
+
+    private func setSnapHotKeyEnabled(_ enabled: Bool) {
+        if enabled {
+            guard snapHotKey == nil, eventHandler != nil else {
+                return
+            }
+            let snapHotKeyID = EventHotKeyID(signature: 0x43414C4C, id: 2)
+            var registered: EventHotKeyRef?
+            let status = RegisterEventHotKey(
+                UInt32(kVK_UpArrow),
+                UInt32(cmdKey | optionKey),
+                snapHotKeyID,
+                GetApplicationEventTarget(),
+                0,
+                &registered
+            )
+            if status == noErr {
+                snapHotKey = registered
+            }
+        } else if let snapHotKey {
+            UnregisterEventHotKey(snapHotKey)
+            self.snapHotKey = nil
+        }
+    }
+
+    private func snapPanelToTopRight() {
+        panel.snapToTopRight()
     }
 
     private func showRegistrationFailure() {
