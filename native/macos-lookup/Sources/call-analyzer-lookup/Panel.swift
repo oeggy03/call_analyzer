@@ -126,6 +126,8 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     var onSave: ((CardFields) -> Void)?
     var onRetryAdd: (() -> Void)?
     var onRetryLookup: (() -> Void)?
+    var onConfirmCopy: ((String) -> Void)?
+    private weak var copyField: NSTextField?
     var onBackToResults: (() -> Void)?
     var onRegenerate: ((CardFields, String) -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
@@ -229,6 +231,37 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             replaceBody(with: makeSeveralGlossViews(surface: surface, lines: currentLines))
         }
         show(at: anchor)
+    }
+
+    func showCopyPreview(_ text: String?, anchor: PanelAnchor) {
+        currentLines = []
+        showingCard = false
+        clearFormReferences()
+        let field = NSTextField(string: text ?? "")
+        field.placeholderString = "Type or paste a Chinese word"
+        field.font = chineseFont(size: 14, weight: .medium)
+        field.usesSingleLineMode = true
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.target = self
+        field.action = #selector(confirmCopyPressed)
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
+        copyField = field
+        let message = text == nil
+            ? "Couldn’t read the selection. Copy the word with ⌘C, then paste it below."
+            : "Check the copied text. If the sheet copied a whole cell, edit it down to the word you want."
+        replaceBody(with: [
+            makeLabel(message,
+                      font: chineseFont(size: 12, weight: .regular), color: .lookupSecondary),
+            field,
+            makeActionButton(title: "Look up", symbolName: "magnifyingglass",
+                             style: .primary, action: #selector(confirmCopyPressed))
+        ])
+        show(at: anchor)
+    }
+
+    @objc private func confirmCopyPressed() {
+        guard let text = SheetCopy.singleLine(copyField?.stringValue) else { return }
+        onConfirmCopy?(text)
     }
 
     func showNotice(_ message: String, anchor: PanelAnchor) {
