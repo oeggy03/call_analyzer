@@ -1,8 +1,45 @@
+import AppKit
 import Foundation
 import XCTest
 @testable import call_analyzer_lookup
 
 final class LookupTests: XCTestCase {
+    @MainActor
+    func testMultilineCardFieldFitsUnfocusedTextAndRefitsAfterChanges() {
+        let value = String(repeating: "这个功能模块主要处理侧能相关的计算。", count: 15)
+        let field = MultilineCardTextField(value: value)
+        field.font = .systemFont(ofSize: 12)
+        field.isBezeled = false
+        field.isBordered = false
+        field.translatesAutoresizingMaskIntoConstraints = false
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 296, height: 300))
+        box.addSubview(field)
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            field.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            field.topAnchor.constraint(equalTo: box.topAnchor),
+        ])
+
+        func fit() -> CGFloat {
+            box.layoutSubtreeIfNeeded()
+            field.fitHeightToWidth()
+            box.layoutSubtreeIfNeeded()
+            return field.bounds.height
+        }
+
+        XCTAssertEqual(field.maximumNumberOfLines, 0)
+        XCTAssertNil(field.currentEditor())
+        let initialHeight = fit()
+        XCTAssertGreaterThan(initialHeight, 96)
+
+        box.setFrameSize(NSSize(width: 216, height: 300))
+        XCTAssertGreaterThan(fit(), initialHeight)
+
+        field.stringValue = "短句。"
+        XCTAssertEqual(fit(), 24)
+    }
+
     func testLookupRequestRoundTripsAsJSON() throws {
         let request = LookupRequest(
             id: "1",

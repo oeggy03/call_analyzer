@@ -44,6 +44,48 @@ private final class FlippedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
+final class MultilineCardTextField: NSTextField {
+    var onTextChange: (() -> Void)?
+    private lazy var contentHeight = heightAnchor.constraint(equalToConstant: 24)
+
+    init(value: String) {
+        super.init(frame: .zero)
+        stringValue = value
+        lineBreakMode = .byWordWrapping
+        maximumNumberOfLines = 0
+        cell?.wraps = true
+        cell?.isScrollable = false
+        contentHeight.isActive = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification)
+        onTextChange?()
+    }
+
+    func fitHeightToWidth() {
+        guard bounds.width > 0, let cell else { return }
+        // Use the same wrapping and padding as the unfocused AppKit field.
+        let available = NSRect(x: 0, y: 0, width: bounds.width, height: CGFloat.greatestFiniteMagnitude)
+        let sizingCell: NSCell
+        if let editor = currentEditor(), let copy = cell.copy() as? NSCell {
+            // Text in the editor is not committed to the cell on every keystroke.
+            copy.stringValue = editor.string
+            sizingCell = copy
+        } else {
+            sizingCell = cell
+        }
+        let height = max(24, ceil(sizingCell.cellSize(forBounds: available).height))
+        if contentHeight.constant != height {
+            contentHeight.constant = height
+        }
+    }
+}
+
 private final class FlowView: NSView {
     private var lastLayoutWidth: CGFloat = 0
     override var isFlipped: Bool { true }
@@ -380,6 +422,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                 animate: true
             )
         }
+        layoutBody()
     }
 
     func showCard(_ draft: CardDraft, notice: String? = nil, anchor: PanelAnchor) {
@@ -1257,9 +1300,15 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         NSFont.systemFont(ofSize: size, weight: weight)
     }
 
-    private func currentBodyWidth() -> CGFloat {
-        let baseWidth = panel.isVisible ? panel.frame.width : Self.defaultPanelWidth
-        return max(180, baseWidth - Self.horizontalInset * 2)
+    private func layoutBody() {
+        guard let contentView = panel.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        let multilineFields = fieldInputs.values.compactMap { $0 as? MultilineCardTextField }
+        // A newly visible scrollbar can change the available width after layout.
+        for _ in 0..<2 {
+            multilineFields.forEach { $0.fitHeightToWidth() }
+            contentView.layoutSubtreeIfNeeded()
+        }
     }
 
     private func withProgrammaticFrameChange(_ work: () -> Void) {
@@ -1279,8 +1328,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         lastAnchor = anchor
 
         if userResizedPanel && panel.isVisible {
-            panel.contentView?.layoutSubtreeIfNeeded()
-            panel.contentView?.layoutSubtreeIfNeeded()
+            layoutBody()
             panel.orderFrontRegardless()
             startCursorTracking()
             onVisibilityChanged?(true)
@@ -1302,8 +1350,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                 )
             }
         }
-        panel.contentView?.layoutSubtreeIfNeeded()
-        panel.contentView?.layoutSubtreeIfNeeded()
+        layoutBody()
         let contentHeight = max(bodyStack.fittingSize.height, 20)
 
         let targetScreen = (userMovedPanel && panel.isVisible ? panel.screen : nil) ?? screen(for: anchor)
@@ -1332,6 +1379,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
                 position(using: anchor, size: targetSize, visibleFrame: visibleFrame)
             }
         }
+        layoutBody()
         panel.orderFrontRegardless()
         startCursorTracking()
         onVisibilityChanged?(true)
@@ -1474,19 +1522,6 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         }
     }
 
-    private func fieldBoxHeight(_ text: String, font: NSFont, multiline: Bool) -> CGFloat {
-        guard multiline else {
-            return 30
-        }
-        let availableWidth = max(160, currentBodyWidth() - 16)
-        let measured = (text as NSString).boundingRect(
-            with: NSSize(width: availableWidth, height: 800),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        )
-        return min(96, max(36, ceil(measured.height) + 14))
-    }
-
     private func position(using anchor: PanelAnchor, size: NSSize, visibleFrame: NSRect) {
         let gap: CGFloat = 8
         let selectionRect = anchor.selectionRect.flatMap { rect in
@@ -1567,12 +1602,8 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         box.layer?.borderColor = NSColor.lookupLine.cgColor
         box.layer?.backgroundColor = NSColor.white.cgColor
         box.translatesAutoresizingMaskIntoConstraints = false
-        let font = chineseFont(size: 12, weight: .regular)
-        let boxHeight = fieldBoxHeight(value, font: font, multiline: multiline)
-        box.heightAnchor.constraint(equalToConstant: boxHeight).isActive = true
-
-        let input = NSTextField(string: value)
-        input.font = font
+        let input = multiline ? MultilineCardTextField(value: value) : NSTextField(string: value)
+        input.font = chineseFont(size: 12, weight: .regular)
         input.textColor = .lookupInk
         input.isEditable = editable
         input.isSelectable = true
@@ -1580,10 +1611,15 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
         input.isBordered = false
         input.drawsBackground = false
         input.focusRingType = .none
-        input.lineBreakMode = .byWordWrapping
-        input.maximumNumberOfLines = multiline ? 3 : 1
-        input.cell?.wraps = multiline
-        input.cell?.isScrollable = !multiline
+        if let multilineInput = input as? MultilineCardTextField {
+            multilineInput.onTextChange = { [weak self] in self?.layoutBody() }
+        } else {
+            input.lineBreakMode = .byWordWrapping
+            input.maximumNumberOfLines = 1
+            input.cell?.wraps = false
+            input.cell?.isScrollable = true
+            box.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        }
         input.setContentHuggingPriority(.defaultLow, for: .horizontal)
         input.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         input.translatesAutoresizingMaskIntoConstraints = false
@@ -1849,6 +1885,7 @@ final class PanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
             return
         }
         userResizedPanel = true
+        layoutBody()
     }
 
     @objc private func snapTopRightPressed() {
