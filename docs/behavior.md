@@ -35,6 +35,18 @@ These rules are enforced in code, but they are easy to miss because the UI, the 
   embedded dictionary is not used. Saved readings appear as separate rows,
   with at most three rows, and a candidate is hidden when a confirmed row has
   the same reading.
+- If Accessibility exposes only a selected range, the helper requests the
+  text for that range. If neither method works in Excel, Lark/Feishu,
+  a recognized Lark Sheets window, or Chrome, Safari, Edge, Firefox,
+  Brave or Arc (regardless of tab title), it tries ⌘C in the foreground
+  app after Option is released. Known secure fields are excluded. It
+  temporarily uses the system clipboard (clipboard managers may see the
+  copy) and attempts to restore the previous contents. Only a fresh single
+  line of up to 256 characters without tabs is offered for review. Edit
+  a whole-cell copy down to the intended word and click **Look up**.
+  Nothing from the copy goes to lookup before confirmation; no surrounding
+  context is included. If no usable text is available, type or paste a
+  word in the empty preview field instead.
 - When the local query returns no rows and the session cache misses,
   `google/gemini-3.1-flash-lite` receives the word and, when Accessibility
   provides it, a short surrounding sentence (`±40` UTF-16 code units in

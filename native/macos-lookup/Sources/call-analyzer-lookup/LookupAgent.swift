@@ -7,8 +7,6 @@ import Foundation
 final class LookupAgent: NSObject, NSApplicationDelegate {
     private static let accessibilityNotice =
         "Allow Accessibility for call-analyzer-lookup in System Settings → Privacy & Security → Accessibility, then press ⌘⌥5 again."
-    private static let emptySelectionNotice =
-        "Highlight a Chinese word, then press ⌘⌥5."
     private static let registrationNotice = "⌘⌥5 is used by another app."
 
     private let writer = JSONLineWriter()
@@ -42,6 +40,7 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
     }
 
     private var requestCounter: UInt64 = 0
+    private var copyingSheet = false
     private var currentRequestID: String?
     private var currentAnchor: PanelAnchor?
     private var currentSurface = ""
@@ -70,6 +69,13 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         }
         panel.onRetryLookup = { [weak self] in
             self?.retryLookup()
+        }
+        panel.onConfirmCopy = { [weak self] text in
+            guard let self, !copyingSheet, let anchor = currentAnchor else { return }
+            let selection = SelectionRead(surface: text, context: nil, bounds: nil)
+            currentSurface = text
+            lastLookupSelection = selection
+            sendLookup(selection, anchor: anchor)
         }
         panel.onBackToResults = { [weak self] in
             self?.backToResults()
@@ -101,6 +107,8 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
     }
 
     private func hotKeyPressed() {
+        guard !copyingSheet else { return }
+        let frontmost = NSWorkspace.shared.frontmostApplication
         let mouseLocation = NSEvent.mouseLocation
         let fallbackAnchor = PanelAnchor(
             selectionRect: nil,
@@ -121,8 +129,21 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         }
 
         guard let selection = readSelection() else {
-            _ = nextRequestID()
-            panel.showNotice(Self.emptySelectionNotice, anchor: fallbackAnchor)
+            let id = nextRequestID()
+            guard let frontmost, canCopySheet(frontmost) else {
+                panel.showCopyPreview(nil, anchor: fallbackAnchor)
+                return
+            }
+            copyingSheet = true
+            Task {
+                let text = await SheetCopy.read(pid: frontmost.processIdentifier) {
+                    self.canCopySheet(frontmost)
+                }
+                copyingSheet = false
+                guard currentRequestID == id else { return }
+                // Copy may return the entire cell instead of the highlight.
+                panel.showCopyPreview(text, anchor: fallbackAnchor)
+            }
             return
         }
 
@@ -538,6 +559,18 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         let bounds: CGRect?
     }
 
+    private func canCopySheet(_ app: NSRunningApplication) -> Bool {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        let focus = copyAttribute(from: element, name: kAXFocusedUIElementAttribute).flatMap(axElement)
+        let secure = focus.flatMap { copyAttribute(from: $0, name: kAXSubroleAttribute) as? String } == kAXSecureTextFieldSubrole
+        if secure || SheetCopy.supports(bundleID: app.bundleIdentifier, title: "") {
+            return !secure
+        }
+        let window = copyAttribute(from: element, name: kAXFocusedWindowAttribute).flatMap(axElement)
+        let title = window.flatMap { copyAttribute(from: $0, name: kAXTitleAttribute) as? String }
+        return SheetCopy.supports(bundleID: app.bundleIdentifier, title: title ?? "")
+    }
+
     private func readSelection() -> SelectionRead? {
         let systemWide = AXUIElementCreateSystemWide()
         guard let focusedApplication = copyAttribute(
@@ -550,16 +583,12 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
             name: kAXFocusedUIElementAttribute
         ),
         let focusedElement = axElement(from: focusedValue),
-        let selectedValue = copyAttribute(
-            from: focusedElement,
-            name: kAXSelectedTextAttribute
-        ),
-        let surface = selectedValue as? String,
-        !surface.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty
+        copyAttribute(from: focusedElement, name: kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole
         else {
             return nil
         }
 
+        let direct = nonEmpty(copyAttribute(from: focusedElement, name: kAXSelectedTextAttribute) as? String)
         guard let selectedRangeValue = copyAttribute(
             from: focusedElement,
             name: kAXSelectedTextRangeAttribute
@@ -568,9 +597,15 @@ final class LookupAgent: NSObject, NSApplicationDelegate {
         selectedRange.location >= 0,
         selectedRange.length > 0
         else {
-            return SelectionRead(surface: surface, context: nil, bounds: nil)
+            return direct.map { SelectionRead(surface: $0, context: nil, bounds: nil) }
         }
 
+        let surface = direct ?? nonEmpty(copyParameterizedAttribute(
+            from: focusedElement,
+            name: kAXStringForRangeParameterizedAttribute,
+            parameter: selectedRangeValue
+        ) as? String)
+        guard let surface else { return nil }
         let context = surroundingText(
             from: focusedElement,
             range: selectedRange
