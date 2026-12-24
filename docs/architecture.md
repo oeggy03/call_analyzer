@@ -43,6 +43,9 @@ Domain structs in `internal/domain/domain.go` are the storage and service shapes
    runner. `call-analyzer-lookup` registers `Command-Option-5`, reads the
    focused app's selected text, optional surrounding context, and bounds
    through Accessibility, then sends a JSON-line lookup request.
+   If Accessibility cannot read an Excel, Lark or supported browser selection, `SheetCopy.swift`
+   tries a targeted Copy and the panel requires confirmation before sending
+   the same request without context or bounds.
    A missing helper does not block startup, and `App.shutdown` stops the
    runner.
 2. `Service.LookupSelection` validates the surface, checks exact local

@@ -4,6 +4,46 @@ import XCTest
 @testable import call_analyzer_lookup
 
 final class LookupTests: XCTestCase {
+    func testSheetCopyTargetsAndLimits() {
+        XCTAssertTrue(SheetCopy.supports(bundleID: "com.larksuite.larkApp", title: ""))
+        XCTAssertTrue(SheetCopy.supports(bundleID: "com.microsoft.Excel", title: ""))
+        XCTAssertTrue(SheetCopy.supports(bundleID: "com.apple.Safari", title: "Demo - Lark Sheets"))
+        XCTAssertTrue(SheetCopy.supports(bundleID: "com.google.Chrome", title: ""))
+        XCTAssertTrue(SheetCopy.supports(bundleID: "com.apple.Safari", title: "Demo"))
+        XCTAssertFalse(SheetCopy.supports(bundleID: "com.apple.Terminal", title: "Demo"))
+        XCTAssertEqual(SheetCopy.singleLine("  学习\r\n"), "学习")
+        XCTAssertNil(SheetCopy.singleLine("甲\t乙"))
+        XCTAssertNil(SheetCopy.singleLine("甲\n乙"))
+        XCTAssertNil(SheetCopy.singleLine(String(repeating: "甲", count: 257)))
+    }
+
+    @MainActor
+    func testSheetCopyReadsFreshTextAndRestoresClipboard() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let item = NSPasteboardItem()
+        item.setString("old", forType: .string)
+        item.setString("<b>old</b>", forType: .html)
+        board.writeObjects([item])
+        let result = await SheetCopy.readFreshText(from: board, isFrontmost: { true }) {
+            board.clearContents()
+            board.setString("学习", forType: .string)
+        }
+        XCTAssertEqual(result, "学习")
+        XCTAssertEqual(board.string(forType: .string), "old")
+        XCTAssertEqual(board.string(forType: .html), "<b>old</b>")
+        let stale = await SheetCopy.readFreshText(from: board, isFrontmost: { true }, copy: {})
+        XCTAssertNil(stale)
+        let changed = await SheetCopy.readFreshText(from: board, isFrontmost: { false }) {
+            XCTFail("Copy must not run after a focus change")
+        }
+        XCTAssertNil(changed)
+        let secure = await SheetCopy.readFreshText(from: board, canCopy: { false }, isFrontmost: { true }) {
+            XCTFail("Copy must not run if focus moved to a secure field")
+        }
+        XCTAssertNil(secure)
+    }
+
     @MainActor
     func testMultilineCardFieldFitsUnfocusedTextAndRefitsAfterChanges() {
         let value = String(repeating: "这个功能模块主要处理侧能相关的计算。", count: 15)
